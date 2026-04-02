@@ -10,7 +10,7 @@ use std::path::PathBuf;
 #[derive(Parser)]
 #[command(name = "nanoconf")]
 #[command(about = "Nanobot configuration CLI tool", long_about = None)]
-#[command(propagate_version = true)]
+#[command(version = env!("CARGO_PKG_VERSION"))]
 struct Cli {
     #[arg(short, long, default_value = "~/.nanobot/config.json")]
     config: PathBuf,
@@ -48,7 +48,13 @@ fn main() -> Result<()> {
         }
 
         Commands::Set { path, value } => {
-            commands::handle_set(&mut config, &path, &value, cli.dry_run, &config_path)?;
+            commands::handle_set(
+                &mut config,
+                &path,
+                &value,
+                cli.dry_run,
+                config_path.as_path(),
+            )?;
         }
 
         Commands::List { path } => {

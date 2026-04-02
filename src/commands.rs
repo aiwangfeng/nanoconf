@@ -2,7 +2,7 @@ use crate::config::Config;
 use crate::value::parse_value;
 use anyhow::Result;
 use serde_json::Value;
-use std::path::PathBuf;
+use std::path::Path;
 
 pub fn handle_get(config: &Config, path: &str) -> Result<Value> {
     config.get(path)
@@ -13,7 +13,7 @@ pub fn handle_set(
     path: &str,
     value_str: &str,
     dry_run: bool,
-    config_path: &PathBuf,
+    config_path: &Path,
 ) -> Result<Option<Value>> {
     let new_value = parse_value(value_str);
     let old_value = config.set(path, new_value)?;
