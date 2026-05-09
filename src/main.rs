@@ -11,55 +11,87 @@ use std::path::PathBuf;
 #[command(name = "nanoconf")]
 #[command(about = "Nanobot configuration CLI tool", long_about = None)]
 #[command(version = env!("CARGO_PKG_VERSION"))]
+#[command(propagate_version = true)]
 struct Cli {
-    #[arg(short, long, default_value = "~/.nanobot/config.json")]
-    config: PathBuf,
-
-    #[arg(short, long)]
-    dry_run: bool,
-
     #[command(subcommand)]
     command: Commands,
 }
 
 #[derive(Subcommand)]
 enum Commands {
-    Get { path: String },
-    Set { path: String, value: String },
-    List { path: Option<String> },
+    Get {
+        #[arg(short, long, default_value = "~/.nanobot/config.json")]
+        config: PathBuf,
+        path: Option<String>,
+    },
+    Set {
+        #[arg(short, long, default_value = "~/.nanobot/config.json")]
+        config: PathBuf,
+        #[arg(short, long)]
+        dry_run: bool,
+        path: String,
+        value: String,
+    },
+    List {
+        #[arg(short, long, default_value = "~/.nanobot/config.json")]
+        config: PathBuf,
+        path: Option<String>,
+    },
+    Migrate {
+        #[arg(short, long)]
+        old: PathBuf,
+        #[arg(short, long)]
+        new: PathBuf,
+        #[arg(long)]
+        out: Option<PathBuf>,
+        #[arg(short, long)]
+        dry_run: bool,
+    },
+    Diff {
+        old: PathBuf,
+        new: PathBuf,
+    },
+}
+
+fn expand_tilde(path: &PathBuf) -> PathBuf {
+    if path.starts_with("~") {
+        let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
+        PathBuf::from(home).join(path.strip_prefix("~/").unwrap())
+    } else {
+        path.clone()
+    }
 }
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
 
-    let config_path = if cli.config.starts_with("~") {
-        let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-        PathBuf::from(home).join(cli.config.strip_prefix("~/").unwrap())
-    } else {
-        cli.config
-    };
-
-    let mut config = Config::load(&config_path)?;
-
     match cli.command {
-        Commands::Get { path } => {
-            let value = commands::handle_get(&config, &path)?;
+        Commands::Get { config, path } => {
+            let config_path = expand_tilde(&config);
+            let cfg = Config::load(&config_path)?;
+            let value = commands::handle_get(&cfg, path.as_deref())?;
             println!("{}", serde_json::to_string_pretty(&value)?);
         }
 
-        Commands::Set { path, value } => {
-            commands::handle_set(
-                &mut config,
-                &path,
-                &value,
-                cli.dry_run,
-                config_path.as_path(),
-            )?;
+        Commands::Set { config, dry_run, path, value } => {
+            let config_path = expand_tilde(&config);
+            let mut cfg = Config::load(&config_path)?;
+            commands::handle_set(&mut cfg, &path, &value, dry_run, config_path.as_path())?;
         }
 
-        Commands::List { path } => {
-            let keys = commands::handle_list(&config, &path.unwrap_or_default())?;
+        Commands::List { config, path } => {
+            let config_path = expand_tilde(&config);
+            let cfg = Config::load(&config_path)?;
+            let keys = commands::handle_list(&cfg, &path.unwrap_or_default())?;
             println!("{}", serde_json::to_string_pretty(&keys)?);
+        }
+
+        Commands::Migrate { old, new, out, dry_run } => {
+            commands::handle_migrate(&old, &new, out.as_deref(), dry_run)?;
+        }
+
+        Commands::Diff { old, new } => {
+            commands::handle_diff(&old, &new)?;
         }
     }
 

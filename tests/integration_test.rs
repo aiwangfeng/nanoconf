@@ -6,8 +6,9 @@ fn nanoconf_bin() -> &'static str {
     env!("CARGO_BIN_EXE_nanoconf")
 }
 
-fn run_nanoconf(args: &[&str], config_path: &std::path::Path) -> std::process::Output {
+fn run_nanoconf(subcommand: &str, args: &[&str], config_path: &std::path::Path) -> std::process::Output {
     let mut cmd = Command::new(nanoconf_bin());
+    cmd.arg(subcommand);
     cmd.args(["-c", &config_path.to_string_lossy()]);
     cmd.args(args);
     cmd.output().expect("Failed to execute nanoconf")
@@ -19,7 +20,7 @@ fn test_get_existing_value() {
     let config_path = temp.path().join("config.json");
     fs::write(&config_path, r#"{"name":"test","value":42}"#).unwrap();
 
-    let output = run_nanoconf(&["get", "name"], &config_path);
+    let output = run_nanoconf("get", &[ "name"], &config_path);
     assert!(output.status.success());
     assert!(String::from_utf8_lossy(&output.stdout).contains("test"));
 }
@@ -30,7 +31,7 @@ fn test_get_nested_value() {
     let config_path = temp.path().join("config.json");
     fs::write(&config_path, r#"{"a":{"b":{"c":"deep"}}}"#).unwrap();
 
-    let output = run_nanoconf(&["get", "a.b.c"], &config_path);
+    let output = run_nanoconf("get", &[ "a.b.c"], &config_path);
     assert!(output.status.success());
     assert!(String::from_utf8_lossy(&output.stdout).contains("deep"));
 }
@@ -41,7 +42,7 @@ fn test_get_nonexistent_path() {
     let config_path = temp.path().join("config.json");
     fs::write(&config_path, r#"{"name":"test"}"#).unwrap();
 
-    let output = run_nanoconf(&["get", "nonexistent"], &config_path);
+    let output = run_nanoconf("get", &[ "nonexistent"], &config_path);
     assert!(!output.status.success());
 }
 
@@ -51,7 +52,7 @@ fn test_set_new_value() {
     let config_path = temp.path().join("config.json");
     fs::write(&config_path, r#"{"name":"original"}"#).unwrap();
 
-    let output = run_nanoconf(&["set", "name", "updated"], &config_path);
+    let output = run_nanoconf("set", &[ "name", "updated"], &config_path);
     assert!(output.status.success());
 
     let content = fs::read_to_string(&config_path).unwrap();
@@ -64,7 +65,7 @@ fn test_set_nested_value() {
     let config_path = temp.path().join("config.json");
     fs::write(&config_path, r#"{"a":{"b":{"c":"old"}}}"#).unwrap();
 
-    let output = run_nanoconf(&["set", "a.b.c", "new"], &config_path);
+    let output = run_nanoconf("set", &[ "a.b.c", "new"], &config_path);
     assert!(output.status.success());
 
     let content = fs::read_to_string(&config_path).unwrap();
@@ -78,7 +79,7 @@ fn test_set_creates_missing_path() {
     let config_path = temp.path().join("config.json");
     fs::write(&config_path, r#"{}"#).unwrap();
 
-    let output = run_nanoconf(&["set", "a.b.c", "new"], &config_path);
+    let output = run_nanoconf("set", &[ "a.b.c", "new"], &config_path);
     assert!(output.status.success());
 
     let content = fs::read_to_string(&config_path).unwrap();
@@ -91,11 +92,11 @@ fn test_set_boolean_value() {
     let config_path = temp.path().join("config.json");
     fs::write(&config_path, r#"{}"#).unwrap();
 
-    run_nanoconf(&["set", "enabled", "true"], &config_path);
+    run_nanoconf("set", &[ "enabled", "true"], &config_path);
     let content = fs::read_to_string(&config_path).unwrap();
     assert!(content.contains("true"));
 
-    run_nanoconf(&["set", "disabled", "false"], &config_path);
+    run_nanoconf("set", &[ "disabled", "false"], &config_path);
     let content = fs::read_to_string(&config_path).unwrap();
     assert!(content.contains("false"));
 }
@@ -106,7 +107,7 @@ fn test_set_number_value() {
     let config_path = temp.path().join("config.json");
     fs::write(&config_path, r#"{}"#).unwrap();
 
-    run_nanoconf(&["set", "count", "42"], &config_path);
+    run_nanoconf("set", &[ "count", "42"], &config_path);
     let content = fs::read_to_string(&config_path).unwrap();
     assert!(content.contains("42"));
 }
@@ -117,7 +118,7 @@ fn test_set_null_value() {
     let config_path = temp.path().join("config.json");
     fs::write(&config_path, r#"{"key":"value"}"#).unwrap();
 
-    run_nanoconf(&["set", "key", "null"], &config_path);
+    run_nanoconf("set", &[ "key", "null"], &config_path);
     let content = fs::read_to_string(&config_path).unwrap();
     assert!(content.contains("null"));
 }
@@ -128,7 +129,7 @@ fn test_list_root() {
     let config_path = temp.path().join("config.json");
     fs::write(&config_path, r#"{"a":{"x":1},"b":{"y":2}}"#).unwrap();
 
-    let output = run_nanoconf(&["list"], &config_path);
+    let output = run_nanoconf("list", &[], &config_path);
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("a"));
@@ -143,7 +144,7 @@ fn test_list_nested() {
     let config_path = temp.path().join("config.json");
     fs::write(&config_path, r#"{"a":{"b":{"c":1,"d":2}}}"#).unwrap();
 
-    let output = run_nanoconf(&["list", "a.b"], &config_path);
+    let output = run_nanoconf("list", &[ "a.b"], &config_path);
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("c"));
@@ -157,7 +158,7 @@ fn test_dry_run() {
     let config_path = temp.path().join("config.json");
     fs::write(&config_path, r#"{"name":"original"}"#).unwrap();
 
-    let output = run_nanoconf(&["--dry-run", "set", "name", "changed"], &config_path);
+    let output = run_nanoconf("set", &["--dry-run", "name", "changed"], &config_path);
     assert!(output.status.success());
     assert!(String::from_utf8_lossy(&output.stdout).contains("Dry run"));
 
@@ -172,7 +173,7 @@ fn test_path_traversal_blocked() {
     let config_path = temp.path().join("config.json");
     fs::write(&config_path, r#"{"name":"test"}"#).unwrap();
 
-    let output = run_nanoconf(&["get", "../other"], &config_path);
+    let output = run_nanoconf("get", &[ "../other"], &config_path);
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("traversal"));
@@ -184,7 +185,7 @@ fn test_path_traversal_blocked_dotdot() {
     let config_path = temp.path().join("config.json");
     fs::write(&config_path, r#"{"name":"test"}"#).unwrap();
 
-    let output = run_nanoconf(&["get", "foo..bar"], &config_path);
+    let output = run_nanoconf("get", &[ "foo..bar"], &config_path);
     assert!(!output.status.success());
 }
 
@@ -194,12 +195,12 @@ fn test_array_index_access() {
     let config_path = temp.path().join("config.json");
     fs::write(&config_path, r#"{"items":["first","second","third"]}"#).unwrap();
 
-    let output = run_nanoconf(&["get", "items[0]"], &config_path);
+    let output = run_nanoconf("get", &[ "items[0]"], &config_path);
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("first"));
 
-    let output = run_nanoconf(&["get", "items[2]"], &config_path);
+    let output = run_nanoconf("get", &[ "items[2]"], &config_path);
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("third"));
@@ -211,7 +212,7 @@ fn test_array_index_out_of_bounds() {
     let config_path = temp.path().join("config.json");
     fs::write(&config_path, r#"{"items":["first"]}"#).unwrap();
 
-    let output = run_nanoconf(&["get", "items[5]"], &config_path);
+    let output = run_nanoconf("get", &[ "items[5]"], &config_path);
     assert!(!output.status.success());
 }
 
@@ -221,7 +222,7 @@ fn test_set_array_index() {
     let config_path = temp.path().join("config.json");
     fs::write(&config_path, r#"{"items":["old","values"]}"#).unwrap();
 
-    let output = run_nanoconf(&["set", "items[0]", "new"], &config_path);
+    let output = run_nanoconf("set", &[ "items[0]", "new"], &config_path);
     assert!(output.status.success());
 
     let content = fs::read_to_string(&config_path).unwrap();
@@ -239,7 +240,7 @@ fn test_mixed_path_with_array() {
     )
     .unwrap();
 
-    let output = run_nanoconf(&["get", "users[1].name"], &config_path);
+    let output = run_nanoconf("get", &[ "users[1].name"], &config_path);
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("Bob"));
@@ -250,7 +251,7 @@ fn test_empty_config_created() {
     let temp = TempDir::new().unwrap();
     let config_path = temp.path().join("config.json");
 
-    let output = run_nanoconf(&["list"], &config_path);
+    let output = run_nanoconf("list", &[], &config_path);
     assert!(output.status.success());
 }
 
@@ -260,7 +261,7 @@ fn test_empty_string_filtered_in_get() {
     let config_path = temp.path().join("config.json");
     fs::write(&config_path, r#"{"key":"","filled":"value"}"#).unwrap();
 
-    let output = run_nanoconf(&["get", "."], &config_path);
+    let output = run_nanoconf("get", &[ ""], &config_path);
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(!stdout.contains("\"key\""));
@@ -282,7 +283,7 @@ fn test_concurrent_lock_safety() {
     for _ in 0..4 {
         let path = config_path.clone();
         let handle = thread::spawn(move || {
-            run_nanoconf(&["set", "counter", "1"], &path);
+            run_nanoconf("set", &[ "counter", "1"], &path);
         });
         handles.push(handle);
     }
@@ -301,7 +302,7 @@ fn test_atomic_write_integrity() {
     let config_path = temp.path().join("config.json");
     fs::write(&config_path, r#"{"initial":true}"#).unwrap();
 
-    run_nanoconf(&["set", "updated", "yes"], &config_path);
+    run_nanoconf("set", &[ "updated", "yes"], &config_path);
 
     let content = fs::read_to_string(&config_path).unwrap();
     assert!(content.contains("updated"));
@@ -317,7 +318,7 @@ fn test_list_array_returns_indices() {
     let config_path = temp.path().join("config.json");
     fs::write(&config_path, r#"{"items":["a","b","c"]}"#).unwrap();
 
-    let output = run_nanoconf(&["list", "items"], &config_path);
+    let output = run_nanoconf("list", &[ "items"], &config_path);
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("0"));
@@ -331,10 +332,10 @@ fn test_set_nested_array_index() {
     let config_path = temp.path().join("config.json");
     fs::write(&config_path, r#"{"matrix":[[1,2],[3,4]]}"#).unwrap();
 
-    let output = run_nanoconf(&["set", "matrix[0][1]", "99"], &config_path);
+    let output = run_nanoconf("set", &[ "matrix[0][1]", "99"], &config_path);
     assert!(output.status.success());
 
-    let output = run_nanoconf(&["get", "matrix[0][1]"], &config_path);
+    let output = run_nanoconf("get", &[ "matrix[0][1]"], &config_path);
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("99"));

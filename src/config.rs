@@ -3,12 +3,13 @@ use fs2::FileExt;
 use serde_json::Value;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
+use std::mem;
 use std::path::{Path, PathBuf};
 
 pub struct Config {
     pub path: PathBuf,
     pub value: Value,
-    file: File,
+    pub file: File,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -19,6 +20,8 @@ pub enum PathSegment {
 
 impl Config {
     pub fn load(path: &Path) -> Result<Self> {
+        let file_exists = path.exists();
+
         #[allow(clippy::suspicious_open_options)]
         let file = OpenOptions::new()
             .read(true)
@@ -30,18 +33,17 @@ impl Config {
         file.lock_exclusive()
             .with_context(|| format!("Failed to lock config file: {}", path.display()))?;
 
-        let content = if path.exists() {
-            fs::read_to_string(path)
-                .with_context(|| format!("Failed to read config file: {}", path.display()))?
+        let value: Value = if file_exists {
+            let content = fs::read_to_string(path)
+                .with_context(|| format!("Failed to read config file: {}", path.display()))?;
+            if content.trim().is_empty() {
+                Value::Object(serde_json::Map::new())
+            } else {
+                serde_json::from_str(&content)
+                    .with_context(|| format!("Failed to parse JSON from: {}", path.display()))?
+            }
         } else {
-            String::new()
-        };
-
-        let value: Value = if content.trim().is_empty() {
             Value::Object(serde_json::Map::new())
-        } else {
-            serde_json::from_str(&content)
-                .with_context(|| format!("Failed to parse JSON from: {}", path.display()))?
         };
 
         Ok(Config {
@@ -102,24 +104,22 @@ impl Config {
         Ok(cleaned)
     }
 
+    pub fn get_root(&self) -> Result<Value> {
+        Ok(Self::clean_empty(&self.value))
+    }
+
     pub fn set(&mut self, path: &str, new_value: Value) -> Result<Value> {
         let segments = Self::parse_path(path)?;
 
         if segments.is_empty() {
-            anyhow::bail!("Path cannot be empty");
+            anyhow::bail!("cannot set root path");
         }
-
-        let old_value = match self.get(path) {
-            Ok(v) => v.clone(),
-            Err(_) => Value::Null,
-        };
 
         let mut current = &mut self.value;
         for segment in segments.iter().take(segments.len() - 1) {
             match segment {
                 PathSegment::Key(key) => {
-                    let needs_create = current.get(key).is_none();
-                    if needs_create {
+                    if current.get(key).is_none() {
                         if let Some(obj) = current.as_object_mut() {
                             obj.insert(key.clone(), Value::Object(serde_json::Map::new()));
                         }
@@ -142,24 +142,24 @@ impl Config {
             }
         }
 
-        match segments.last().unwrap() {
+        let old_value = match segments.last().unwrap() {
             PathSegment::Key(key) => {
                 if let Some(obj) = current.as_object_mut() {
-                    obj.insert(key.clone(), new_value);
+                    obj.insert(key.clone(), new_value).unwrap_or(Value::Null)
                 } else {
                     anyhow::bail!("Cannot set value: parent is not an object");
                 }
             }
             PathSegment::Index(idx) => {
-                let arr = current
-                    .as_array_mut()
-                    .with_context(|| format!("Expected array at path segment, got: {}", path))?;
+                let arr = current.as_array_mut().with_context(|| {
+                    format!("Expected array at path segment, got: {}", path)
+                })?;
                 while arr.len() <= *idx {
                     arr.push(Value::Null);
                 }
-                arr[*idx] = new_value;
+                mem::replace(&mut arr[*idx], new_value)
             }
-        }
+        };
 
         Ok(old_value)
     }
@@ -206,8 +206,8 @@ impl Config {
         if path.contains("..") {
             anyhow::bail!("Path traversal not allowed: {}", path);
         }
-        if path.starts_with('.') && path != "." && !path.starts_with("./") {
-            anyhow::bail!("Invalid path: {}", path);
+        if path.starts_with('.') && path != "." {
+            anyhow::bail!("Path cannot start with '.': {}", path);
         }
         Ok(())
     }
@@ -216,39 +216,40 @@ impl Config {
         Self::validate_path(path)?;
 
         let mut segments = Vec::new();
-        let mut chars = path.chars().peekable();
+        let mut chars = path.char_indices().peekable();
+        let mut key_start: Option<usize> = None;
 
-        while let Some(c) = chars.next() {
-            if c == '.' {
-                continue;
-            }
-
-            if c == '[' {
-                let mut index_str = String::new();
-                for c in chars.by_ref() {
-                    if c == ']' {
-                        break;
+        while let Some((i, c)) = chars.next() {
+            match c {
+                '.' => {
+                    if let Some(start) = key_start.take() {
+                        segments.push(PathSegment::Key(path[start..i].to_string()));
                     }
-                    index_str.push(c);
                 }
-                let idx: usize = index_str
-                    .parse()
-                    .with_context(|| format!("Invalid array index: {}", index_str))?;
-                segments.push(PathSegment::Index(idx));
-                continue;
-            }
-
-            let mut key = String::from(c);
-            while let Some(&c) = chars.peek() {
-                if c == '.' || c == '[' {
-                    break;
+                '[' => {
+                    if let Some(start) = key_start.take() {
+                        segments.push(PathSegment::Key(path[start..i].to_string()));
+                    }
+                    let mut index_str = String::new();
+                    for (_, c) in chars.by_ref() {
+                        if c == ']' {
+                            break;
+                        }
+                        index_str.push(c);
+                    }
+                    let idx: usize = index_str
+                        .parse()
+                        .with_context(|| format!("Invalid array index: {}", index_str))?;
+                    segments.push(PathSegment::Index(idx));
                 }
-                key.push(chars.next().unwrap());
+                _ => {
+                    key_start.get_or_insert(i);
+                }
             }
+        }
 
-            if !key.is_empty() {
-                segments.push(PathSegment::Key(key));
-            }
+        if let Some(start) = key_start {
+            segments.push(PathSegment::Key(path[start..].to_string()));
         }
 
         Ok(segments)
@@ -278,11 +279,7 @@ impl Config {
                         }
                     })
                     .collect();
-                if filtered.is_empty() {
-                    Value::Null
-                } else {
-                    Value::Object(filtered)
-                }
+                Value::Object(filtered)
             }
             Value::Array(arr) => {
                 let filtered: Vec<Value> = arr
@@ -290,23 +287,19 @@ impl Config {
                     .map(Self::clean_empty)
                     .filter(|v| !Self::is_empty_or_null(v))
                     .collect();
-                if filtered.is_empty() {
-                    Value::Null
-                } else {
-                    Value::Array(filtered)
-                }
+                Value::Array(filtered)
             }
             _ => value.clone(),
         }
     }
 
     fn collect_keys(obj: &serde_json::Map<String, Value>, prefix: &str, result: &mut Vec<String>) {
-        let mut keys: Vec<_> = obj.keys().collect();
+        let mut keys: Vec<&str> = obj.keys().map(|s| s.as_str()).collect();
         keys.sort();
 
         for key in keys {
             let full_key = if prefix.is_empty() {
-                key.clone()
+                key.to_string()
             } else {
                 format!("{}.{}", prefix, key)
             };
@@ -319,8 +312,215 @@ impl Config {
     }
 }
 
+pub(crate) fn merge_values(old: &Value, new: &mut Value) {
+    if let Value::Object(old_map) = old {
+        if let Value::Object(new_map) = new {
+            for (key, old_val) in old_map {
+                if let Some(new_val) = new_map.get_mut(key) {
+                    merge_values(old_val, new_val);
+                }
+            }
+            return;
+        }
+    }
+    *new = old.clone();
+}
+
 impl Drop for Config {
     fn drop(&mut self) {
         let _ = self.file.unlock();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn make_config(value: Value) -> Config {
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let file = tmp.as_file().try_clone().unwrap();
+        let path = tmp.path().to_path_buf();
+        Config { path, value, file }
+    }
+
+    #[test]
+    fn validate_path_rejects_double_dots() {
+        assert!(Config::validate_path("foo..bar").is_err());
+    }
+
+    #[test]
+    fn validate_path_rejects_leading_dot() {
+        assert!(Config::validate_path(".foo").is_err());
+        assert!(Config::validate_path("./foo").is_err());
+    }
+
+    #[test]
+    fn validate_path_allows_normal_paths() {
+        assert!(Config::validate_path("foo.bar").is_ok());
+        assert!(Config::validate_path("agents.defaults.model").is_ok());
+        assert!(Config::validate_path("").is_ok());
+    }
+
+    #[test]
+    fn parse_path_simple_key() {
+        let segs = Config::parse_path("foo").unwrap();
+        assert_eq!(segs, vec![PathSegment::Key("foo".into())]);
+    }
+
+    #[test]
+    fn parse_path_dotted_keys() {
+        let segs = Config::parse_path("a.b.c").unwrap();
+        assert_eq!(segs, vec![
+            PathSegment::Key("a".into()),
+            PathSegment::Key("b".into()),
+            PathSegment::Key("c".into()),
+        ]);
+    }
+
+    #[test]
+    fn parse_path_array_index() {
+        let segs = Config::parse_path("arr[0]").unwrap();
+        assert_eq!(segs, vec![
+            PathSegment::Key("arr".into()),
+            PathSegment::Index(0),
+        ]);
+    }
+
+    #[test]
+    fn parse_path_nested_array() {
+        let segs = Config::parse_path("foo.bar[2].baz").unwrap();
+        assert_eq!(segs, vec![
+            PathSegment::Key("foo".into()),
+            PathSegment::Key("bar".into()),
+            PathSegment::Index(2),
+            PathSegment::Key("baz".into()),
+        ]);
+    }
+
+    #[test]
+    fn parse_path_empty() {
+        let segs = Config::parse_path("").unwrap();
+        assert!(segs.is_empty());
+    }
+
+    #[test]
+    fn is_empty_or_null_detects_null() {
+        assert!(Config::is_empty_or_null(&Value::Null));
+    }
+
+    #[test]
+    fn is_empty_or_null_detects_empty_string() {
+        assert!(Config::is_empty_or_null(&Value::String("".into())));
+    }
+
+    #[test]
+    fn is_empty_or_null_detects_empty_object() {
+        assert!(Config::is_empty_or_null(&json!({})));
+    }
+
+    #[test]
+    fn is_empty_or_null_detects_empty_array() {
+        assert!(Config::is_empty_or_null(&json!([])));
+    }
+
+    #[test]
+    fn is_empty_or_null_rejects_nonempty() {
+        assert!(!Config::is_empty_or_null(&json!(42)));
+        assert!(!Config::is_empty_or_null(&json!("hello")));
+        assert!(!Config::is_empty_or_null(&json!({"a": 1})));
+    }
+
+    #[test]
+    fn clean_empty_removes_empty_strings() {
+        let input = json!({"a": "", "b": "hello"});
+        let out = Config::clean_empty(&input);
+        assert_eq!(out, json!({"b": "hello"}));
+    }
+
+    #[test]
+    fn clean_empty_removes_null_values() {
+        let input = json!({"a": null, "b": 1});
+        let out = Config::clean_empty(&input);
+        assert_eq!(out, json!({"b": 1}));
+    }
+
+    #[test]
+    fn clean_empty_preserves_empty_object() {
+        let input = json!({"a": {}});
+        let out = Config::clean_empty(&input);
+        // Empty objects are preserved (no longer collapsed to null)
+        assert_eq!(out, json!({}));
+    }
+
+    #[test]
+    fn clean_empty_recursively_cleans() {
+        let input = json!({"a": {"b": "", "c": 1}, "d": [null, 2]});
+        let out = Config::clean_empty(&input);
+        assert_eq!(out, json!({"a": {"c": 1}, "d": [2]}));
+    }
+
+    #[test]
+    fn get_retrieves_by_path() {
+        let cfg = make_config(json!({"agents": {"model": "gpt"}}));
+        let val = cfg.get("agents.model").unwrap();
+        assert_eq!(val, json!("gpt"));
+    }
+
+    #[test]
+    fn get_cleans_empty_values() {
+        let cfg = make_config(json!({"a": "", "b": "hello"}));
+        let val = cfg.get("").unwrap();
+        assert_eq!(val, json!({"b": "hello"}));
+    }
+
+    #[test]
+    fn get_returns_null_path_errors() {
+        let cfg = make_config(json!({"a": 1}));
+        assert!(cfg.get("nonexistent").is_err());
+    }
+
+    #[test]
+    fn set_modifies_value() {
+        let mut cfg = make_config(json!({"a": "old"}));
+        let old = cfg.set("a", json!("new")).unwrap();
+        assert_eq!(old, json!("old"));
+        assert_eq!(cfg.value, json!({"a": "new"}));
+    }
+
+    #[test]
+    fn set_autocreates_intermediate_keys() {
+        let mut cfg = make_config(json!({"a": {}}));
+        let old = cfg.set("a.b.c", json!(42)).unwrap();
+        assert_eq!(old, Value::Null);
+        assert_eq!(cfg.value, json!({"a": {"b": {"c": 42}}}));
+    }
+
+    #[test]
+    fn list_root_keys() {
+        let cfg = make_config(json!({"b": 1, "a": 2}));
+        let keys = cfg.list("").unwrap();
+        assert_eq!(keys, vec!["a", "b"]);
+    }
+
+    #[test]
+    fn list_nested_keys() {
+        let cfg = make_config(json!({"x": {"y": {"z": 1}}}));
+        let keys = cfg.list("").unwrap();
+        assert_eq!(keys, vec!["x", "x.y", "x.y.z"]);
+    }
+
+    #[test]
+    fn collect_keys_sorted() {
+        let mut result = Vec::new();
+        let obj: serde_json::Map<String, Value> = [
+            ("z".to_string(), json!(1)),
+            ("a".to_string(), json!(2)),
+        ]
+        .iter()
+        .cloned()
+        .collect();
+        Config::collect_keys(&obj, "", &mut result);
+        assert_eq!(result, vec!["a", "z"]);
     }
 }
