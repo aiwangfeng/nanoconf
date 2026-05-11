@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 pub struct Config {
     pub path: PathBuf,
     pub value: Value,
-    pub file: File,
+    pub file: Option<File>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -23,6 +23,7 @@ impl Config {
         let file_exists = path.exists();
 
         #[allow(clippy::suspicious_open_options)]
+        // `create(true)` + `read(true)` is intentional: create if missing, read if exists
         let file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -49,7 +50,28 @@ impl Config {
         Ok(Config {
             path: path.to_path_buf(),
             value,
-            file,
+            file: Some(file),
+        })
+    }
+
+    pub fn read(path: &Path) -> Result<Self> {
+        let value: Value = if path.exists() {
+            let content = fs::read_to_string(path)
+                .with_context(|| format!("Failed to read config file: {}", path.display()))?;
+            if content.trim().is_empty() {
+                Value::Object(serde_json::Map::new())
+            } else {
+                serde_json::from_str(&content)
+                    .with_context(|| format!("Failed to parse JSON from: {}", path.display()))?
+            }
+        } else {
+            Value::Object(serde_json::Map::new())
+        };
+
+        Ok(Config {
+            path: path.to_path_buf(),
+            value,
+            file: None,
         })
     }
 
@@ -70,10 +92,6 @@ impl Config {
 
         std::fs::rename(&temp_path, &self.path)
             .with_context(|| format!("Failed to rename temp file to: {}", self.path.display()))?;
-
-        self.file
-            .sync_all()
-            .with_context(|| "Failed to sync config file")?;
 
         Ok(())
     }
@@ -206,7 +224,7 @@ impl Config {
         if path.contains("..") {
             anyhow::bail!("Path traversal not allowed: {}", path);
         }
-        if path.starts_with('.') && path != "." {
+        if path.starts_with('.') {
             anyhow::bail!("Path cannot start with '.': {}", path);
         }
         Ok(())
@@ -328,7 +346,9 @@ pub(crate) fn merge_values(old: &Value, new: &mut Value) {
 
 impl Drop for Config {
     fn drop(&mut self) {
-        let _ = self.file.unlock();
+        if let Some(ref file) = self.file {
+            let _ = file.unlock();
+        }
     }
 }
 
@@ -341,7 +361,7 @@ mod tests {
         let tmp = tempfile::NamedTempFile::new().unwrap();
         let file = tmp.as_file().try_clone().unwrap();
         let path = tmp.path().to_path_buf();
-        Config { path, value, file }
+        Config { path, value, file: Some(file) }
     }
 
     #[test]
@@ -446,7 +466,7 @@ mod tests {
     }
 
     #[test]
-    fn clean_empty_preserves_empty_object() {
+    fn clean_empty_removes_empty_object_values() {
         let input = json!({"a": {}});
         let out = Config::clean_empty(&input);
         // Empty objects are preserved (no longer collapsed to null)
@@ -522,5 +542,61 @@ mod tests {
         .collect();
         Config::collect_keys(&obj, "", &mut result);
         assert_eq!(result, vec!["a", "z"]);
+    }
+
+    #[test]
+    fn merge_values_copies_scalar() {
+        let mut new = json!({"key": "new_val"});
+        let old = json!({"key": "old_val"});
+        merge_values(&old, &mut new);
+        assert_eq!(new, json!({"key": "old_val"}));
+    }
+
+    #[test]
+    fn merge_values_copies_nested() {
+        let mut new = json!({"a": {"b": "new"}});
+        let old = json!({"a": {"b": "old"}});
+        merge_values(&old, &mut new);
+        assert_eq!(new, json!({"a": {"b": "old"}}));
+    }
+
+    #[test]
+    fn merge_values_preserves_new_only_keys() {
+        let mut new = json!({"a": 1, "b": 2});
+        let old = json!({"a": 10});
+        merge_values(&old, &mut new);
+        assert_eq!(new, json!({"a": 10, "b": 2}));
+    }
+
+    #[test]
+    fn merge_values_ignores_old_only_keys() {
+        let mut new = json!({"x": 1});
+        let old = json!({"x": 10, "y": 20});
+        merge_values(&old, &mut new);
+        assert_eq!(new, json!({"x": 10}));
+    }
+
+    #[test]
+    fn merge_values_deeply_nested() {
+        let mut new = json!({"a": {"b": {"c": "new_c", "d": "keep"}}});
+        let old = json!({"a": {"b": {"c": "old_c"}}});
+        merge_values(&old, &mut new);
+        assert_eq!(new, json!({"a": {"b": {"c": "old_c", "d": "keep"}}}));
+    }
+
+    #[test]
+    fn merge_values_replaces_array() {
+        let mut new = json!({"items": [3, 4]});
+        let old = json!({"items": [1, 2]});
+        merge_values(&old, &mut new);
+        assert_eq!(new, json!({"items": [1, 2]}));
+    }
+
+    #[test]
+    fn merge_values_replaces_null_with_object() {
+        let mut new = json!({"key": null});
+        let old = json!({"key": {"nested": true}});
+        merge_values(&old, &mut new);
+        assert_eq!(new, json!({"key": {"nested": true}}));
     }
 }

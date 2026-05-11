@@ -1,2 +1,4 @@
 /target
 /Cargo.lock
+config.old.json
+config.new.json

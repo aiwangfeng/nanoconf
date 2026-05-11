@@ -20,19 +20,18 @@ pub fn handle_set(
     value_str: &str,
     dry_run: bool,
     config_path: &Path,
-) -> Result<Option<serde_json::Value>> {
+) -> Result<()> {
     let new_value = parse_value(value_str);
     let old_value = config.set(path, new_value)?;
 
     if dry_run {
         println!("Dry run - would change: {}", path);
         println!("Old value: {}", serde_json::to_string_pretty(&old_value)?);
-        Ok(None)
     } else {
         config.save()?;
         println!("Set {} in {}", path, config_path.display());
-        Ok(Some(old_value))
     }
+    Ok(())
 }
 
 pub fn handle_migrate(
@@ -45,8 +44,8 @@ pub fn handle_migrate(
         anyhow::bail!("old and new config paths must be different");
     }
 
-    let old_config = Config::load(old_path)?;
-    let new_config = Config::load(new_path)?;
+    let old_config = Config::read(old_path)?;
+    let new_config = Config::read(new_path)?;
 
     let mut merged_value = new_config.value.clone();
     merge_values(&old_config.value, &mut merged_value);
@@ -91,8 +90,8 @@ pub fn handle_diff(old_path: &Path, new_path: &Path) -> Result<()> {
         anyhow::bail!("old and new paths must be different");
     }
 
-    let old_config = Config::load(old_path)?;
-    let new_config = Config::load(new_path)?;
+    let old_config = Config::read(old_path)?;
+    let new_config = Config::read(new_path)?;
 
     let old_str = serde_json::to_string_pretty(&old_config.value)?;
     let new_str = serde_json::to_string_pretty(&new_config.value)?;

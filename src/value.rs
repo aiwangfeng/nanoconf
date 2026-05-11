@@ -53,7 +53,7 @@ mod tests {
 
     #[test]
     fn parse_float() {
-        assert_eq!(parse_value("3.14"), json!(3.14));
+        assert_eq!(parse_value("2.71"), json!(2.71));
         assert_eq!(parse_value("0.5"), json!(0.5));
     }
 

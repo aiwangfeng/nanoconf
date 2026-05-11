@@ -5,7 +5,7 @@ mod value;
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use config::Config;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Parser)]
 #[command(name = "nanoconf")]
@@ -53,12 +53,12 @@ enum Commands {
     },
 }
 
-fn expand_tilde(path: &PathBuf) -> PathBuf {
-    if path.starts_with("~") {
+fn expand_tilde(path: &Path) -> PathBuf {
+    if let Some(rest) = path.to_str().and_then(|s| s.strip_prefix("~/")) {
         let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-        PathBuf::from(home).join(path.strip_prefix("~/").unwrap())
+        PathBuf::from(home).join(rest)
     } else {
-        path.clone()
+        path.to_path_buf()
     }
 }
 
@@ -68,7 +68,7 @@ fn main() -> Result<()> {
     match cli.command {
         Commands::Get { config, path } => {
             let config_path = expand_tilde(&config);
-            let cfg = Config::load(&config_path)?;
+            let cfg = Config::read(&config_path)?;
             let value = commands::handle_get(&cfg, path.as_deref())?;
             println!("{}", serde_json::to_string_pretty(&value)?);
         }
@@ -81,7 +81,7 @@ fn main() -> Result<()> {
 
         Commands::List { config, path } => {
             let config_path = expand_tilde(&config);
-            let cfg = Config::load(&config_path)?;
+            let cfg = Config::read(&config_path)?;
             let keys = commands::handle_list(&cfg, &path.unwrap_or_default())?;
             println!("{}", serde_json::to_string_pretty(&keys)?);
         }
