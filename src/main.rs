@@ -73,7 +73,12 @@ fn main() -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&value)?);
         }
 
-        Commands::Set { config, dry_run, path, value } => {
+        Commands::Set {
+            config,
+            dry_run,
+            path,
+            value,
+        } => {
             let config_path = expand_tilde(&config);
             let mut cfg = Config::load(&config_path)?;
             commands::handle_set(&mut cfg, &path, &value, dry_run, config_path.as_path())?;
@@ -86,7 +91,12 @@ fn main() -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&keys)?);
         }
 
-        Commands::Migrate { old, new, out, dry_run } => {
+        Commands::Migrate {
+            old,
+            new,
+            out,
+            dry_run,
+        } => {
             commands::handle_migrate(&old, &new, out.as_deref(), dry_run)?;
         }
 

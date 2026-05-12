@@ -60,7 +60,10 @@ mod tests {
     #[test]
     fn parse_string() {
         assert_eq!(parse_value("hello"), Value::String("hello".to_string()));
-        assert_eq!(parse_value("hello world"), Value::String("hello world".to_string()));
+        assert_eq!(
+            parse_value("hello world"),
+            Value::String("hello world".to_string())
+        );
     }
 
     #[test]

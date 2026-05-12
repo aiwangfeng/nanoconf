@@ -44,8 +44,8 @@ pub fn handle_migrate(
         anyhow::bail!("old and new config paths must be different");
     }
 
-    let old_config = Config::read(old_path)?;
-    let new_config = Config::read(new_path)?;
+    let old_config = Config::read_existing(old_path)?;
+    let new_config = Config::read_existing(new_path)?;
 
     let mut merged_value = new_config.value.clone();
     merge_values(&old_config.value, &mut merged_value);
@@ -90,8 +90,8 @@ pub fn handle_diff(old_path: &Path, new_path: &Path) -> Result<()> {
         anyhow::bail!("old and new paths must be different");
     }
 
-    let old_config = Config::read(old_path)?;
-    let new_config = Config::read(new_path)?;
+    let old_config = Config::read_existing(old_path)?;
+    let new_config = Config::read_existing(new_path)?;
 
     let old_str = serde_json::to_string_pretty(&old_config.value)?;
     let new_str = serde_json::to_string_pretty(&new_config.value)?;
